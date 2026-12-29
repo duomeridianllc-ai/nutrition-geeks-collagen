@@ -3372,7 +3372,18 @@ Collagen Glow Up is virtually odourless and tasteless, making it easy to include
       if (!answer || !answer.checkoutUrl) {
         throw new Error("Could not start the checkout. Please try again.");
       }
-      window.location.assign(answer.checkoutUrl);
+      var finalUrl = answer.checkoutUrl;
+      try {
+        var parsedUrl = new URL(finalUrl);
+        for (var j = 0; j < ATTR_KEYS.length; j++) {
+          var key = ATTR_KEYS[j];
+          if (attrs && attrs[key] && !parsedUrl.searchParams.has(key)) {
+            parsedUrl.searchParams.set(key, attrs[key]);
+          }
+        }
+        finalUrl = parsedUrl.toString();
+      } catch (e) {}
+      window.location.assign(finalUrl);
     }).catch(function (err) {
       resetButton(btn);
       var msg = (err && err._fromKango && err.message)
