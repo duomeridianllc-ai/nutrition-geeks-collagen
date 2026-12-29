@@ -3215,13 +3215,24 @@ Collagen Glow Up is virtually odourless and tasteless, making it easy to include
       for (var i = 0; i < ATTR_KEYS.length; i++) {
         var k = ATTR_KEYS[i];
         var v = params.get(k);
-        if (v) {
+        if (v && v !== "null" && v !== "undefined") {
           found[k] = v;
           hasAny = true;
         }
       }
       if (hasAny) {
-        sessionStorage.setItem(ATTR_STORAGE_KEY, JSON.stringify(found));
+        var serialized = JSON.stringify(found);
+        var prev = null;
+        try { prev = sessionStorage.getItem(ATTR_STORAGE_KEY) || localStorage.getItem(ATTR_STORAGE_KEY); } catch (e) {}
+        try { sessionStorage.setItem(ATTR_STORAGE_KEY, serialized); } catch (e) {}
+        try {
+          localStorage.setItem(ATTR_STORAGE_KEY, serialized);
+          localStorage.setItem(ATTR_STORAGE_KEY + "_exp", String(Date.now() + 7 * 24 * 60 * 60 * 1000));
+        } catch (e) {}
+        // Rotate cart reuse id when new ad attribution arrives so Kango never reuses an old UTM-less cart
+        if (prev !== serialized) {
+          try { localStorage.removeItem(CART_STORAGE_KEY); } catch (e) {}
+        }
       }
     } catch (e) {}
   }
@@ -3240,17 +3251,73 @@ Collagen Glow Up is virtually odourless and tasteless, making it easy to include
     return null;
   }
 
+  function mergeNonEmpty(target, source) {
+    if (!source) return;
+    for (var i = 0; i < ATTR_KEYS.length; i++) {
+      var k = ATTR_KEYS[i];
+      var v = typeof source.get === "function" ? source.get(k) : source[k];
+      if (v && v !== "null" && v !== "undefined" && !(k === "utm_source" && v === "organic")) {
+        if (!target[k]) target[k] = String(v);
+      }
+    }
+  }
+
   function getCampaignAttributes() {
     var attrs = {};
+    // 1. Live URL query params (highest priority)
+    try { mergeNonEmpty(attrs, new URLSearchParams(window.location.search || "")); } catch (e) {}
+    // 2. Utmify enriched params (window.utmParams, e.g. FBjLj... / click IDs)
     try {
-      var raw = sessionStorage.getItem(ATTR_STORAGE_KEY);
-      if (raw) {
-        var parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object") attrs = parsed;
+      if (window.utmParams && typeof window.utmParams.get === "function") {
+        // Prefer Utmify's enriched utm_source (FBjLj...) if present and non-organic
+        var uSrc = window.utmParams.get("utm_source");
+        if (uSrc && uSrc !== "organic" && uSrc.indexOf("jLj") !== -1) {
+          attrs.utm_source = uSrc;
+        }
+        mergeNonEmpty(attrs, window.utmParams);
       }
     } catch (e) {}
+    // 3. sessionStorage copy
+    try {
+      var sRaw = sessionStorage.getItem(ATTR_STORAGE_KEY);
+      if (sRaw) mergeNonEmpty(attrs, JSON.parse(sRaw));
+    } catch (e) {}
+    // 4. localStorage 7-day copy (survives new tabs / returning visitors / same-domain pre-sell)
+    try {
+      var exp = parseInt(localStorage.getItem(ATTR_STORAGE_KEY + "_exp") || "0", 10);
+      if (!exp || Date.now() < exp) {
+        var lRaw = localStorage.getItem(ATTR_STORAGE_KEY);
+        if (lRaw) mergeNonEmpty(attrs, JSON.parse(lRaw));
+      }
+    } catch (e) {}
+    // 5. Utmify's own individual localStorage keys (utm_source, utm_campaign, etc.)
+    try {
+      for (var i = 0; i < ATTR_KEYS.length; i++) {
+        var k = ATTR_KEYS[i];
+        if (!attrs[k]) {
+          var lv = localStorage.getItem(k);
+          if (lv && lv !== "null" && lv !== "undefined" && !(k === "utm_source" && lv === "organic")) {
+            var kExp = localStorage.getItem(k + "_exp");
+            if (!kExp || new Date(kExp).getTime() > Date.now()) {
+              attrs[k] = lv;
+            }
+          }
+        }
+      }
+    } catch (e) {}
+    // 6. Meta cookies: _fbp -> fbp, and recover fbclid from _fbc if missing
     var fbp = getCookie("_fbp");
     if (fbp) attrs.fbp = fbp;
+    if (!attrs.fbclid) {
+      var fbc = getCookie("_fbc");
+      if (fbc) {
+        var fbcParts = fbc.split(".");
+        if (fbcParts.length >= 4) {
+          var recovered = fbcParts.slice(3).join(".");
+          if (recovered) attrs.fbclid = recovered;
+        }
+      }
+    }
     return attrs;
   }
 
